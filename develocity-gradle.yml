@@ -55,7 +55,7 @@ spec:
     cat > "${initScript}" <<'EOF'
       /*
        * Initscript for injection of Develocity into Gradle builds.
-       * Version: 2.1
+       * Version: 2.2
        */
       
       import org.gradle.util.GradleVersion
@@ -198,6 +198,7 @@ spec:
           def develocityUrl = getInputParam(gradle, 'develocity-injection.url')
           def develocityAllowUntrustedServer = getBooleanInputParam(gradle, 'develocity-injection.allow-untrusted-server', false)
           def develocityEnforceUrl = getBooleanInputParam(gradle, 'develocity-injection.enforce-url', false)
+          def develocityProjectId = getInputParam(gradle, 'develocity-injection.project-id')
           def buildScanUploadInBackground = getBooleanInputParam(gradle, 'develocity-injection.upload-in-background', false)
           def develocityCaptureFileFingerprints = getBooleanInputParam(gradle, 'develocity-injection.capture-file-fingerprints', true)
           def develocityPluginVersion = getInputParam(gradle, 'develocity-injection.develocity-plugin.version')
@@ -234,6 +235,24 @@ spec:
       
           def printEnforcingDevelocityUrl = {
               logger.log(logLevel, "Enforcing Develocity: $develocityUrl, allowUntrustedServer: $develocityAllowUntrustedServer")
+          }
+      
+          // The project id is only available on the 'develocity' extension, which was introduced in Develocity plugin 3.17
+          def setProjectId = { def develocity ->
+              if (develocityProjectId) {
+                  logger.log(logLevel, "Setting projectId: $develocityProjectId")
+                  develocity.projectId.set(develocityProjectId)
+              }
+          }
+      
+          def warnProjectIdIgnored = {
+              if (develocityProjectId) {
+                  logger.log(LogLevel.WARN, "Develocity project id '$develocityProjectId' was ignored because it requires the Develocity Gradle plugin 3.17 or later")
+              }
+          }
+      
+          def warnNothingToInject = {
+              logger.log(LogLevel.WARN, "Develocity injection is enabled, but no Develocity plugin version is configured and the build does not apply the Develocity plugin: no Build Scan will be published. Set 'develocity-injection.develocity-plugin.version' to apply it.")
           }
       
           def printAcceptingGradleTermsOfUse = {
@@ -344,10 +363,10 @@ spec:
                   buildscript.configurations.getByName("classpath").incoming.afterResolve { ResolvableDependencies incoming ->
                       def resolutionResult = incoming.resolutionResult
       
+                      def scanPluginComponent = resolutionResult.allComponents.find {
+                          it.moduleVersion.with { group == "com.gradle" && ['build-scan-plugin', 'gradle-enterprise-gradle-plugin', 'develocity-gradle-plugin'].contains(name) }
+                      }
                       if (develocityPluginVersion) {
-                          def scanPluginComponent = resolutionResult.allComponents.find {
-                              it.moduleVersion.with { group == "com.gradle" && ['build-scan-plugin', 'gradle-enterprise-gradle-plugin', 'develocity-gradle-plugin'].contains(name) }
-                          }
                           if (!scanPluginComponent) {
                               def pluginClass = dvOrGe(DEVELOCITY_PLUGIN_CLASS, BUILD_SCAN_PLUGIN_CLASS)
                               def pluginVersion = atLeastGradle5 ? develocityPluginVersion : "1.16"
@@ -365,7 +384,9 @@ spec:
                                   rootExtension.server = develocityUrl
                                   rootExtension.allowUntrustedServer = develocityAllowUntrustedServer
                               }
-                              if (!shouldApplyDevelocityPlugin) {
+                              if (shouldApplyDevelocityPlugin) {
+                                  setProjectId(rootExtension)
+                              } else {
                                   // Develocity plugin publishes scans by default
                                   buildScanExtension.publishAlways()
                               }
@@ -381,6 +402,8 @@ spec:
                                   }
                               }
                           }
+                      } else if (!scanPluginComponent) {
+                          warnNothingToInject()
                       }
       
                       eachDevelocityProjectExtension(project,
@@ -390,6 +413,7 @@ spec:
                                       printEnforcingDevelocityUrl()
                                       develocity.server = develocityUrl
                                       develocity.allowUntrustedServer = develocityAllowUntrustedServer
+                                      setProjectId(develocity)
                                   }
                               }
       
@@ -403,6 +427,8 @@ spec:
                               develocity.buildScan.uploadInBackground = buildScanUploadInBackground
                           },
                           { buildScan ->
+                              warnProjectIdIgnored()
+      
                               afterEvaluate {
                                   if (develocityUrl && develocityEnforceUrl) {
                                       printEnforcingDevelocityUrl()
@@ -474,6 +500,7 @@ spec:
                               { develocity ->
                                   logger.log(logLevel, "Setting captureFileFingerprints: $develocityCaptureFileFingerprints")
                                   develocity.buildScan.capture.fileFingerprints = develocityCaptureFileFingerprints
+                                  setProjectId(develocity)
                               },
                               { gradleEnterprise ->
                                   gradleEnterprise.buildScan.publishAlways()
@@ -488,6 +515,8 @@ spec:
                               }
                           )
                       }
+                  } else if (isDevelocityPluginMissing(settings)) {
+                      warnNothingToInject()
                   }
       
                   eachDevelocitySettingsExtension(settings,
@@ -496,6 +525,7 @@ spec:
                               printEnforcingDevelocityUrl()
                               develocity.server = develocityUrl
                               develocity.allowUntrustedServer = develocityAllowUntrustedServer
+                              setProjectId(develocity)
                           }
       
                           if (buildScanTermsOfUseUrl && buildScanTermsOfUseAgree) {
@@ -508,6 +538,8 @@ spec:
                           develocity.buildScan.uploadInBackground = buildScanUploadInBackground
                       },
                       { gradleEnterprise ->
+                          warnProjectIdIgnored()
+      
                           if (develocityUrl && develocityEnforceUrl) {
                               printEnforcingDevelocityUrl()
                               // server and allowUntrustedServer must be configured via buildScan extension for gradle-enterprise-plugin 3.1.1 and earlier
